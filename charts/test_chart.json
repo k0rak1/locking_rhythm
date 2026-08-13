@@ -1,0 +1,30 @@
+{
+	"song_name": "Test Drag & Hold",
+	"artist": "Test",
+	"bpm": 120,
+	"judge_points": [
+		{
+			"id": 0,
+			"initial_pos": [400, 500],
+			"speed": 300,
+			"notes": [
+				{
+					"time": 1.0,
+					"type": "drag",
+					"start_offset": [0, -200],
+					"end_offset": [0, 0],
+					"duration": 1.0,
+					"required_hold_time": 0.3
+				},
+				{
+					"time": 3.0,
+					"type": "hold",
+					"start_offset": [0, -200],
+					"end_offset": [0, 0],
+					"duration": 1.0,
+					"required_hold_time": 0.8
+				}
+			]
+		}
+	]
+}

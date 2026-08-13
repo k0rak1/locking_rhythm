@@ -1,0 +1,159 @@
+# game_scene.gd
+extends Node2D
+
+@onready var music_player: AudioStreamPlayer = $MusicPlayer
+@onready var judge_points: Array[JudgePoint] = []
+
+var chart_start_time: float = 0.0
+var is_playing: bool = false
+var last_print_time: float = 0.0  # 用于调试打印
+
+
+func _ready():
+	load_chart("res://charts/test_chart.json")
+	start_game()
+
+
+func load_chart(chart_path: String):
+	# 读取并解析 JSON 文件
+	var file = FileAccess.open(chart_path, FileAccess.READ)
+	if not file:
+		print("错误：无法加载谱面文件 ", chart_path)
+		return
+	
+	var json_text = file.get_as_text()
+	var chart_data = JSON.parse_string(json_text)
+	file.close()
+	
+	if chart_data == null:
+		print("错误：JSON 解析失败")
+		return
+	
+	print("成功加载谱面：", chart_data["song_name"])
+	
+	# 根据谱面数据生成判定点和音符
+	for point_data in chart_data["judge_points"]:
+		var point = JudgePoint.new()
+		point.id = point_data["id"]
+		point.speed = point_data.get("speed", 500.0)  # 默认流速500
+		
+		# 设置初始位置
+		var initial_pos = point_data.get("initial_pos", [0, 0])
+		point.position = Vector2(initial_pos[0], initial_pos[1])
+		
+		# ===== 加载判定点关键帧动画（可选）=====
+		# 位置关键帧
+		if point_data.has("position_keyframes"):
+			for kf in point_data["position_keyframes"]:
+				var pos = Vector2(kf["pos"][0], kf["pos"][1])
+				point.add_position_keyframe(kf["time"], pos)
+		
+		# 缩放关键帧
+		if point_data.has("scale_keyframes"):
+			for kf in point_data["scale_keyframes"]:
+				point.add_scale_keyframe(kf["time"], kf["scale"])
+		
+		# 旋转关键帧
+		if point_data.has("rotation_keyframes"):
+			for kf in point_data["rotation_keyframes"]:
+				point.add_rotation_keyframe(kf["time"], kf["rot"])
+		
+		add_child(point)
+		judge_points.append(point)
+		
+		# 将这个判定点加入组，以便 TouchManager 查找
+		point.add_to_group("judge_points")
+		
+		# ===== 生成这个判定点上的音符 =====
+		for note_data in point_data["notes"]:
+			var note = Note.new()
+			
+			# 基础属性
+			note.hit_time = note_data["time"]
+			note.duration = note_data.get("duration", 1.0)
+			
+			# 获取音符类型（默认平移）
+			var note_type_str = note_data.get("type", "translate")
+			match note_type_str:
+				"translate":
+					note.note_type = Note.NoteType.TRANSLATE
+					note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
+					note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
+				
+				"scale":
+					note.note_type = Note.NoteType.SCALE
+					note.start_scale = note_data.get("start_scale", 2.0)
+					note.end_scale = note_data.get("end_scale", 1.0)
+				
+				"rotate":
+					note.note_type = Note.NoteType.ROTATE
+					note.start_rotation_deg = note_data.get("start_rotation", 360.0)
+					note.end_rotation_deg = note_data.get("end_rotation", 0.0)
+			
+			point.current_notes.append(note)
+			point.add_child(note)
+			print("创建音符 - 类型: ", note_type_str, " 命中时间: ", note.hit_time)
+		
+		# 按命中时间排序
+		point.current_notes.sort_custom(func(a, b): return a.hit_time < b.hit_time)
+		print("判定点 ", point.id, " 上有 ", point.current_notes.size(), " 个音符")
+
+
+func start_game():
+	music_player.play()
+	chart_start_time = Time.get_ticks_msec() / 1000.0
+	is_playing = true
+	print("游戏开始！音乐播放中...")
+
+
+func _process(delta):
+	if not is_playing:
+		return
+	
+	var current_time = (Time.get_ticks_msec() / 1000.0) - chart_start_time
+	
+	# === 调试信息（每秒打印一次）===
+	if int(current_time) > int(last_print_time):
+		last_print_time = current_time
+		print("=== 游戏时间: ", "%.2f" % current_time, "秒 ===")
+		for point in judge_points:
+			if point.current_notes.size() > 0:
+				var next_note = point.current_notes[0]
+				var note_type_str = ["平移", "旋转", "缩放"][next_note.note_type]
+				print("  判定点 ", point.id, " 下一个音符: ", note_type_str, " 命中时间: ", next_note.hit_time)
+	
+	# 更新所有判定点
+	for point in judge_points:
+		point.update_notes(current_time)
+
+
+# ===== 辅助函数：圆形等时线定位 =====
+# 根据距离计算音符位置（用于制谱器，P1阶段可选）
+# 参数：
+#   speed: 流速（像素/秒）
+#   time_diff: 时间差（秒）
+#   input_x: 已知的X坐标（可选）
+#   input_y: 已知的Y坐标（可选）
+func calculate_note_position_from_distance(speed: float, time_diff: float, input_x = null, input_y = null) -> Vector2:
+	var distance = speed * time_diff
+	var note_pos = Vector2.ZERO
+	
+	if input_x != null:
+		# 已知x，计算y（确保距离足够大）
+		var abs_x = abs(input_x)
+		if distance >= abs_x:
+			var abs_y = sqrt(distance * distance - abs_x * abs_x)
+			note_pos = Vector2(input_x, abs_y)
+		else:
+			print("警告：距离不足以到达X坐标 ", input_x)
+			return Vector2(input_x, 0)
+	elif input_y != null:
+		var abs_y = abs(input_y)
+		if distance >= abs_y:
+			var abs_x = sqrt(distance * distance - abs_y * abs_y)
+			note_pos = Vector2(abs_x, input_y)
+		else:
+			print("警告：距离不足以到达Y坐标 ", input_y)
+			return Vector2(0, input_y)
+	
+	return note_pos

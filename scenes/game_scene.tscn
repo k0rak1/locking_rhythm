@@ -1,0 +1,20 @@
+[gd_scene format=3 uid="uid://bwyge6fogx51t"]
+
+[ext_resource type="AudioStream" uid="uid://5psu4bfbwgtg" path="res://Music/Eternal Pulse(short ver.).mp3" id="1_w5aja"]
+[ext_resource type="Script" uid="uid://cwwiluwihgec8" path="res://scripts/game_scene.gd" id="1_ycayy"]
+[ext_resource type="Script" uid="uid://b1d57m8607k8h" path="res://scripts/judge_point.gd" id="2_onqr8"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_ycayy"]
+
+[node name="GameScene" type="Node2D" unique_id=46540967]
+script = ExtResource("1_ycayy")
+
+[node name="MusicPlayer" type="AudioStreamPlayer" parent="." unique_id=572217428]
+stream = ExtResource("1_w5aja")
+
+[node name="JudgePoint1" type="Node2D" parent="." unique_id=2033138478]
+script = ExtResource("2_onqr8")
+metadata/_custom_type_script = "uid://b1d57m8607k8h"
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="JudgePoint1" unique_id=202738713]
+shape = SubResource("RectangleShape2D_ycayy")

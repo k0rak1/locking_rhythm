@@ -1,22 +1,22 @@
 # judge_point.gd
+# #003 第二批改造：判定已全部上收 JudgmentArbiter，本类退化为
+# 「视觉 + 音符数据容器」：
+#   - 保留：判定点可视化 / 关键帧动画 / current_notes / update_notes（音符变换唯一驱动）
+#   - 新增：has_judgeable_notes（触点归属查询）/ forward_judgment（判定结果转发）
+#   - 移除：press_count / pending_note / on_touch_* / try_judge* / miss 等全部判定逻辑
 class_name JudgePoint extends Node2D
 
-signal note_judged(judge_point, note, result)
+## 判定结果转发信号（成绩侧依赖；六字段与 arbiter payload 一致）：
+##   note_id / judgment / type / timestamp / residual / press_id
+signal note_judged(result: Dictionary)
 
 @export var id: int = 0
 @export var speed: float = 500.0
 @export var size: Vector2 = Vector2(100, 100)
 @export var note_scale: float = 1.0
 
-# ===== 音符管理 =====
+# ===== 音符管理（arbiter 注册数据源 + 视觉驱动源） =====
 var current_notes: Array[Note] = []
-var pending_note: Note = null
-var is_being_pressed: bool = false
-var press_count: int = 0
-
-# ===== Drag/Hold 专用 =====
-var active_drag_note: Note = null   # 当前被触摸的 Drag 音符
-var active_hold_note: Note = null   # 当前被按住的 Hold 音符
 
 # ===== 判定点动画关键帧数据 =====
 var position_keyframes: Array[Dictionary] = []  # [{time: float, pos: Vector2}]
@@ -70,153 +70,39 @@ func _ready():
 	print("判定点已创建 - ID: ", id, " 位置: ", position)
 
 
-# ===== 音符更新 =====
+# ===== 音符更新（每帧由 game_scene 驱动；里程碑 B 铁律①：update_transform 唯一写者） =====
 func update_notes(current_time: float):
+	# 清理已释放音符（判定后 judge() 会 queue_free），防幽灵引用
+	var i := 0
+	while i < current_notes.size():
+		if not is_instance_valid(current_notes[i]):
+			current_notes.remove_at(i)
+		else:
+			i += 1
+	
 	# 先更新判定点自身的动画（移动/旋转/缩放）
 	update_animation(current_time)
 	
 	# 更新所有音符的变换（位置/缩放/旋转）
 	for note in current_notes:
-		note.update_transform(current_time, self)
-	
-	# 更新 Hold 音符的填充进度
-	if active_hold_note and active_hold_note.is_touched:
-		if active_hold_note.update_hold_progress(current_time):
-			# 填充完成，判定成功
-			active_hold_note.judge("perfect")
-			note_judged.emit(self, active_hold_note, "perfect")
-			current_notes.erase(active_hold_note)
-			active_hold_note = null
-	
-	# 更新待判定音符（仅适用于 Tap 类）
-	if current_notes.size() > 0:
-		pending_note = current_notes[0]
-		# 超出判定窗口200ms后自动miss
-		if pending_note.hit_time <= current_time - 0.200:
-			miss_note(pending_note)
-			current_notes.pop_front()
-			pending_note = current_notes[0] if current_notes.size() > 0 else null
+		note.update_transform(current_time)
 
 
-func miss_note(note: Note):
-	if not note.is_judged:
-		note.judge("miss")
-		note_judged.emit(self, note, "miss")
-		# 注意：不立即删除，让音符继续移动以便观察
-		# note.queue_free()
+# ===== 触点归属查询（touch_manager.find_judgepoint_at_position 依赖） =====
+# 语义：current_notes 中存在未判定的有效音符 → 该判定点参与触点归属。
+func has_judgeable_notes() -> bool:
+	for note in current_notes:
+		if is_instance_valid(note) and not note.is_judged:
+			return true
+	return false
 
 
-# ===== 触摸处理（由 TouchManager 调用）=====
-func on_touch_start(touch_id: int, touch_pos: Vector2):
-	press_count += 1
-	
-	# 检查是否有 Drag/Hold 音符需要响应
-	if pending_note and not pending_note.is_judged:
-		match pending_note.note_type:
-			Note.NoteType.DRAG:
-				active_drag_note = pending_note
-				pending_note.is_touched = true
-				pending_note.touch_start_time = Time.get_ticks_msec() / 1000.0
-				# Drag 音符立即判定成功（触碰即成功）
-				pending_note.judge("perfect")
-				note_judged.emit(self, pending_note, "perfect")
-				current_notes.erase(pending_note)
-				active_drag_note = null
-				
-			Note.NoteType.HOLD:
-				active_hold_note = pending_note
-				pending_note.is_touched = true
-				pending_note.touch_start_time = Time.get_ticks_msec() / 1000.0
-				# 注意：Hold 不立即判定，等待 update_notes 更新进度
-				
-			_:
-				# Tap 类音符，只记录按下次数的增加
-				pass
+# ===== 判定结果转发（note.on_judged 的落点 → 成绩侧，单向链无环） =====
+func forward_judgment(result: Dictionary) -> void:
+	note_judged.emit(result)
 
 
-func on_touch_end(touch_id: int):
-	press_count = max(0, press_count - 1)
-	
-	# 清理 Drag 状态（Drag 已经在触摸开始时判定并移除了）
-	if active_drag_note:
-		active_drag_note.is_touched = false
-		active_drag_note = null
-	
-	# Hold 中途松开 → Miss
-	if active_hold_note:
-		if active_hold_note.current_fill < 1.0 and not active_hold_note.is_judged:
-			miss_note(active_hold_note)
-			current_notes.erase(active_hold_note)
-		active_hold_note.is_touched = false
-		active_hold_note = null
-
-
-# 兼容旧的 on_press/on_release（保留用于 Tap 类）
-func on_press(_touch_id: int):
-	press_count += 1
-	if pending_note and not pending_note.is_judged:
-		pass  # 不立即判定，等待统一判定
-
-
-func on_release(_touch_id: int):
-	press_count = max(0, press_count - 1)
-
-
-# ===== 判定逻辑 =====
-func try_judge(current_time: float) -> String:
-	if not pending_note or pending_note.is_judged:
-		return "no_note"
-	
-	if press_count <= 0:
-		return "no_press"
-	
-	# Drag/Hold 不走时间判定（已在触摸处理中完成）
-	if pending_note.note_type == Note.NoteType.DRAG or pending_note.note_type == Note.NoteType.HOLD:
-		return "special"
-	
-	# 根据音符类型选择判定方式
-	var result = "miss"
-	match pending_note.note_type:
-		Note.NoteType.ROTATE:
-			result = try_judge_rotate(current_time, pending_note)
-		_:
-			var time_diff = abs(current_time - pending_note.hit_time)
-			result = get_judge_result(time_diff)
-	
-	if result != "miss":
-		pending_note.judge(result)
-		note_judged.emit(self, pending_note, result)
-		current_notes.pop_front()
-		return result
-	return "miss"
-
-
-# 旋转音符的特殊判定
-func try_judge_rotate(current_time: float, note: Note) -> String:
-	if note.note_type != Note.NoteType.ROTATE:
-		return "wrong_type"
-	
-	# 检查角度是否接近0°
-	var angle_diff = note.get_angle_diff()
-	if angle_diff > 15.0:  # 超过15°不允许判定
-		return "bad_angle"
-	
-	# 时间判定
-	var time_diff = abs(current_time - note.hit_time)
-	return get_judge_result(time_diff)
-
-
-func get_judge_result(time_diff: float) -> String:
-	# 判定窗口（秒）
-	if time_diff <= 0.080:
-		return "perfect"
-	elif time_diff <= 0.160:
-		return "good"
-	else:
-		return "miss"
-
-
-# ===== 判定点动画（关键帧系统）=====
+# ===== 判定点动画（关键帧系统，谱面解析依赖，勿删） =====
 # 添加位置关键帧
 func add_position_keyframe(time: float, pos: Vector2):
 	position_keyframes.append({"time": time, "pos": pos})

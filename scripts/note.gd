@@ -1,7 +1,21 @@
 # note.gd
+# #003 第二批改造：判定已上收 JudgmentArbiter，本类保留数据/视觉/变换，
+# 新增判定结果流出信号 on_judged（arbiter → note.on_judged → judge_point → 成绩侧）。
 class_name Note extends Node2D
 
-enum NoteType { TRANSLATE, ROTATE, SCALE, DRAG, HOLD }
+# 【v3.2】drag→touch 更名（colucky 设计确认：触碰音符，非拖拽）。
+# FLICK=滑动音符（预留命名，前期不实现；契约占位防解析崩溃）。
+# TRANSLATE/ROTATE/SCALE 为遗留的运动行为枚举（#004 将剥离为 motion 修饰层）。
+# ⚠️ 枚举顺序禁改（AC-13/J 需求：枚举增删不得改动既有落盘 ID）：
+#    仲裁器 CANONICAL_TYPES 按此顺序反查（TRANSLATE,ROTATE,SCALE,TOUCH,HOLD,FLICK）。
+enum NoteType { TRANSLATE, ROTATE, SCALE, TOUCH, HOLD, FLICK }
+
+# ===== 判定结果流出（#003 第二批）=====
+# 单向链：arbiter → note.on_judged → judge_point.forward_judgment → 成绩侧（无环）。
+# 结果六字段（冻结，成绩侧依赖）：
+#   note_id: int / judgment: String(perfect|good|miss|success) /
+#   type: String(规范名) / timestamp: float / residual: float / press_id: int
+signal on_judged(result: Dictionary)
 
 @export var note_type: NoteType = NoteType.TRANSLATE
 @export var hit_time: float = 0.0
@@ -18,18 +32,29 @@ enum NoteType { TRANSLATE, ROTATE, SCALE, DRAG, HOLD }
 @export var start_rotation_deg: float = 360.0         # 起始角度
 @export var end_rotation_deg: float = 0.0             # 目标角度（判定时）
 
-# ===== Drag/Hold 专用 =====
+# ===== Touch/Hold 专用 =====
 @export var required_hold_time: float = 0.5           # Hold 需要按住的时间（秒）
 @export var fill_color: Color = Color.YELLOW          # 填充颜色（视觉用）
 
-@export var duration: float = 1.0                     # 从起点到终点的时间
+@export var duration: float = 1.0                     # 从起点到终点的时间（接近时长）
 
 var is_judged: bool = false
 
-# ===== 触摸状态（Drag/Hold 专用）=====
+# ===== 触摸状态（Touch/Hold 专用）=====
+# 【#001】时间基准说明：touch_start_time / current_fill 均以
+# ChartClock.now() 的统一谱面相对时间为基准（秒），
+# 与 hit_time / judge_point.update_notes 的时间系完全一致
 var is_touched: bool = false
 var touch_start_time: float = 0.0
 var current_fill: float = 0.0  # 0-1 填充进度
+
+# ===== #003 第二批新增字段 =====
+## 全局唯一音符 ID（仲裁器注册时分配；成绩侧/调试用）
+var note_id: int = -1
+## AC-9 special 运行时状态标记（非谱面字段，触摸处理链/仲裁器置位）
+var special_state: bool = false
+## 单向引用：所属判定点（judge_point 不得反向持有 note —— miyelai 红线）
+var judge_point: JudgePoint = null
 
 
 # ===== 生命周期 =====
@@ -38,7 +63,7 @@ func _ready():
 	# 创建一个可见的圆形/方形作为音符显示
 	var sprite = Sprite2D.new()
 	var temp_texture = PlaceholderTexture2D.new()
-	temp_texture.size = Vector2(30, 30)
+	temp_texture.size = Vector2(40, 40)
 	sprite.texture = temp_texture
 	sprite.modulate = Color(1, 0.5, 0, 0.9)  # 橙色，半透明
 	sprite.z_index = 10
@@ -47,20 +72,29 @@ func _ready():
 	# 可选：添加一个发光效果的外圈，方便观察位置
 	var outline = Sprite2D.new()
 	var outline_texture = PlaceholderTexture2D.new()
-	outline_texture.size = Vector2(36, 36)
+	outline_texture.size = Vector2(48, 48)
 	outline.texture = outline_texture
 	outline.modulate = Color(1, 1, 0, 0.5)  # 黄色半透明
 	outline.position = Vector2(0, 0)
 	outline.z_index = 10
 	add_child(outline)
 	
-	# 如果是 Drag 或 Hold 音符，添加虚线效果提示（测试用）
-	if note_type == NoteType.DRAG:
-		sprite.modulate = Color(0.5, 0.8, 1, 0.8)  # 淡蓝色表示触碰类
+	# 类型区分视觉（测试用）：tap=橙方 / touch=青色菱形 / hold=品红长条
+	# 【v3.2】形状+颜色双通道区分（colucky 反馈"全是品红"——暖色屏/色觉差异下仅靠色相不可靠，
+	# 方块/菱形/长条三种形状即使全色盲也能分辨）
+	if note_type == NoteType.TOUCH:
+		sprite.rotation_degrees = 45.0            # 方块旋转45°=菱形（touch 专属形状）
+		sprite.modulate = Color(0.2, 0.9, 1.0, 1.0)  # 亮青色（与橙 tap / 品红 hold 明显区分）
 		outline.modulate = Color(1, 1, 1, 0.6)
 	elif note_type == NoteType.HOLD:
-		sprite.modulate = Color(0.8, 0.5, 1, 0.8)  # 淡紫色表示长按类
-		outline.modulate = Color(1, 1, 0, 0.7)
+		# 长条造型 + 品红基色：与 tap 明显区分；按住后品红→绿渐变显示填充进度
+		temp_texture.size = Vector2(36, 72)
+		sprite.texture = temp_texture
+		sprite.modulate = Color(1.0, 0.25, 0.85, 0.9)  # 品红色表示长按类
+		outline_texture.size = Vector2(44, 80)
+		outline.texture = outline_texture
+		outline.modulate = Color(1, 1, 1, 0.55)
+		fill_color = Color(1.0, 0.25, 0.85)  # 进度起点=品红（按住后向绿色渐变，进度可见）
 
 
 # ===== 核心变换逻辑 =====
@@ -72,21 +106,21 @@ func get_progress(current_time: float) -> float:
 
 
 # 更新位置/缩放/旋转（每帧由判定点调用）
-func update_transform(current_time: float, judge_point: JudgePoint):
+func update_transform(current_time: float):
 	var progress = get_progress(current_time)
 	
 	match note_type:
 		NoteType.TRANSLATE:
 			# 平移音符：从起始偏移移动到判定点
+			# 【#002】只写自身局部偏移，判定点变换由父子链自动叠加（judge.position + 自身偏移）
 			var current_offset = start_offset.lerp(end_offset, progress)
-			position = judge_point.position + current_offset
-			# 平移音符不跟随判定点的变换
-			scale = judge_point.scale
-			rotation = judge_point.rotation
+			position = current_offset
+			scale = Vector2.ONE
+			rotation = 0.0
 			
 		NoteType.SCALE:
-			# 缩放音符：固定在判定点位置
-			position = judge_point.position
+			# 缩放音符：固定在判定点位置（局部坐标原点，父级变换由父子链叠加）
+			position = Vector2.ZERO
 			var current_scale_value = lerp(start_scale, end_scale, progress)
 			scale = Vector2(current_scale_value, current_scale_value)
 			rotation = 0.0
@@ -95,8 +129,8 @@ func update_transform(current_time: float, judge_point: JudgePoint):
 				print("缩放音符 - 进度: ", progress, " 缩放: ", scale)
 			
 		NoteType.ROTATE:
-			# 旋转音符：固定在判定点位置
-			position = judge_point.position
+			# 旋转音符：固定在判定点位置（局部坐标原点，角度由父子链叠加）
+			position = Vector2.ZERO
 			scale = Vector2.ONE
 			var current_angle = lerp(start_rotation_deg, end_rotation_deg, progress)
 			rotation_degrees = current_angle
@@ -104,10 +138,10 @@ func update_transform(current_time: float, judge_point: JudgePoint):
 			var alpha = get_rotate_alpha()
 			modulate.a = alpha
 		
-		NoteType.DRAG, NoteType.HOLD:
-			# Drag 和 Hold 使用平移方式移动
+		NoteType.TOUCH, NoteType.HOLD:
+			# Touch 和 Hold 使用平移方式移动（只写自身偏移，父级变换由父子链叠加）
 			var current_offset = start_offset.lerp(end_offset, progress)
-			position = judge_point.position + current_offset
+			position = current_offset
 			scale = Vector2.ONE
 			rotation = 0.0
 
@@ -136,9 +170,12 @@ func get_rotate_alpha() -> float:
 
 # ===== Hold 音符专用方法 =====
 # 更新长按填充进度，返回是否完成
+# 【#003 改造】自启动：仲裁器驱动路径不置 is_touched（arbiter._attempt_press 只记 ACTIVE 状态），
+# 首次调用即视为按住开始——保证 hold 进度（品红→绿）与完成判定在仲裁器下正常工作。
 func update_hold_progress(current_time: float) -> bool:
 	if not is_touched:
-		return false
+		is_touched = true
+		touch_start_time = current_time
 	var elapsed = current_time - touch_start_time
 	current_fill = clamp(elapsed / required_hold_time, 0.0, 1.0)
 	
@@ -157,7 +194,15 @@ func reset_touch_state():
 	current_fill = 0.0
 
 
-# ===== 判定逻辑 =====
+# ===== 跨 chart 清理（红线2：load_chart 切换时调用，断干净引用） =====
+func teardown() -> void:
+	judge_point = null
+	special_state = false
+
+
+# ===== 判定结果处理 =====
+# 【#003】arbiter 经 note.on_judged 信号流出结果（不调用本方法）；
+# 本方法保留为 legacy 视觉/日志路径（game_scene 接线：on_judged → judge()）。
 func judge(result: String):
 	if is_judged:
 		return  # 防止重复判定
@@ -169,7 +214,7 @@ func judge(result: String):
 	var sprite = get_child(0) if get_child_count() > 0 else null
 	if sprite:
 		match result:
-			"perfect":
+			"perfect", "success":
 				sprite.modulate = Color(0, 1, 0, 1)  # 绿色
 			"good":
 				sprite.modulate = Color(0, 1, 1, 1)  # 青色

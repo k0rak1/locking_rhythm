@@ -1,29 +1,48 @@
 {
-	"song_name": "Test Drag & Hold",
-	"artist": "Test",
+	"song_name": "Test All Patterns",
+	"artist": "Team",
 	"bpm": 120,
+	"_comment": "测试谱面：1小节=2秒(120BPM 4/4)。段落：①单押x10(t=2~20，每2秒1个，交替A/B) ②双押x5(t=22~30，A+B同时) ③长按x2(t=32按A需按4秒，t=38按B需按4秒) ④drag x5(t=42~50，交替A/B)。判定点A=(300,400) id0，B=(700,400) id1。所有音符飞行时间2秒(duration=2.0)。",
 	"judge_points": [
 		{
 			"id": 0,
-			"initial_pos": [400, 500],
+			"initial_pos": [300, 400],
 			"speed": 300,
 			"notes": [
-				{
-					"time": 1.0,
-					"type": "drag",
-					"start_offset": [0, -200],
-					"end_offset": [0, 0],
-					"duration": 1.0,
-					"required_hold_time": 0.3
-				},
-				{
-					"time": 3.0,
-					"type": "hold",
-					"start_offset": [0, -200],
-					"end_offset": [0, 0],
-					"duration": 1.0,
-					"required_hold_time": 0.8
-				}
+				{"time": 2.0,  "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 6.0,  "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 10.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 14.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 18.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 22.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 24.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 26.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 28.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 30.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 32.0, "type": "hold",   "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0, "required_hold_time": 4.0},
+				{"time": 42.0, "type": "touch",   "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0, "required_hold_time": 0.3},
+				{"time": 46.0, "type": "touch",   "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0, "required_hold_time": 0.3},
+				{"time": 50.0, "type": "touch",   "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0, "required_hold_time": 0.3}
+			]
+		},
+		{
+			"id": 1,
+			"initial_pos": [700, 400],
+			"speed": 300,
+			"notes": [
+				{"time": 4.0,  "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 8.0,  "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 12.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 16.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 20.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 22.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 24.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 26.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 28.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 30.0, "type": "translate", "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0},
+				{"time": 38.0, "type": "hold",   "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0, "required_hold_time": 4.0},
+				{"time": 44.0, "type": "touch",   "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0, "required_hold_time": 0.3},
+				{"time": 48.0, "type": "touch",   "start_offset": [0, -200], "end_offset": [0, 0], "duration": 2.0, "required_hold_time": 0.3}
 			]
 		}
 	]

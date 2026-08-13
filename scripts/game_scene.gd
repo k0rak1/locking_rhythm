@@ -4,7 +4,6 @@ extends Node2D
 @onready var music_player: AudioStreamPlayer = $MusicPlayer
 @onready var judge_points: Array[JudgePoint] = []
 
-var chart_start_time: float = 0.0
 var is_playing: bool = false
 var last_print_time: float = 0.0  # 用于调试打印
 
@@ -89,9 +88,37 @@ func load_chart(chart_path: String):
 					note.note_type = Note.NoteType.ROTATE
 					note.start_rotation_deg = note_data.get("start_rotation", 360.0)
 					note.end_rotation_deg = note_data.get("end_rotation", 0.0)
+				
+				"touch", "drag":
+					# 【#001 隐藏 P0 修复】此前缺 drag 分支，
+					# drag 音符被创建为默认 TRANSLATE，导致判定分支永不触发
+					# 【v3.2】drag 更名 touch（colucky 设计确认：触碰音符，非拖拽）；
+					# "drag" 保留为兼容别名（旧谱面无需改）
+					note.note_type = Note.NoteType.TOUCH
+					note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
+					note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
+					note.required_hold_time = note_data.get("required_hold_time", 0.3)
+				
+				"flick":
+					# 【v3.2】flick（滑动音符）预留：契约占位，前期不实现。
+					# 设计开放问题（滑动方向/起点/判定窗口）留待后续专门工单。
+					note.note_type = Note.NoteType.FLICK
+					note.start_offset = Vector2(note_data.get("start_offset", [0, 300])[0], note_data.get("start_offset", [0, 300])[1])
+					note.end_offset = Vector2(note_data.get("end_offset", [0, 0])[0], note_data.get("end_offset", [0, 0])[1])
+				
+				"hold":
+					# 【#001 隐藏 P0 修复】同上，hold 分支缺失，
+					# hold 豁免验证的前提是存在真实 HOLD 音符
+					note.note_type = Note.NoteType.HOLD
+					note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
+					note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
+					note.required_hold_time = note_data.get("required_hold_time", 0.5)
 			
 			point.current_notes.append(note)
 			point.add_child(note)
+			# 【#005 C 落地修复】音符加入 "notes" 组，供 debug_visuals 纯视觉层收集
+			# （音符是判定点子节点而非 game_scene 直接子节点，不分组则视觉层收集不到）
+			note.add_to_group("notes")
 			print("创建音符 - 类型: ", note_type_str, " 命中时间: ", note.hit_time)
 		
 		# 按命中时间排序
@@ -101,7 +128,7 @@ func load_chart(chart_path: String):
 
 func start_game():
 	music_player.play()
-	chart_start_time = Time.get_ticks_msec() / 1000.0
+	ChartClock.start()  # 【#001】统一时间源：不再自行记录 chart_start_time
 	is_playing = true
 	print("游戏开始！音乐播放中...")
 
@@ -110,7 +137,7 @@ func _process(delta):
 	if not is_playing:
 		return
 	
-	var current_time = (Time.get_ticks_msec() / 1000.0) - chart_start_time
+	var current_time = ChartClock.now()  # 【#001】统一时间源：谱面相对时间
 	
 	# === 调试信息（每秒打印一次）===
 	if int(current_time) > int(last_print_time):
@@ -119,7 +146,16 @@ func _process(delta):
 		for point in judge_points:
 			if point.current_notes.size() > 0:
 				var next_note = point.current_notes[0]
-				var note_type_str = ["平移", "旋转", "缩放"][next_note.note_type]
+				# 【#001 连带修复】原 3 元素数组索引在 DRAG/HOLD 分支补全后会越界，
+				# 改用字典安全映射
+				var note_type_str = {
+					Note.NoteType.TRANSLATE: "tap",
+					Note.NoteType.ROTATE: "rotate",
+					Note.NoteType.SCALE: "scale",
+					Note.NoteType.TOUCH: "touch",
+					Note.NoteType.HOLD: "hold",
+					Note.NoteType.FLICK: "flick",
+				}.get(next_note.note_type, "未知")
 				print("  判定点 ", point.id, " 下一个音符: ", note_type_str, " 命中时间: ", next_note.hit_time)
 	
 	# 更新所有判定点

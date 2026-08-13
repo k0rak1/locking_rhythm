@@ -15,6 +15,16 @@ run/main_scene="uid://bwyge6fogx51t"
 config/features=PackedStringArray("4.6", "Mobile")
 config/icon="res://icon.svg"
 
+[autoload]
+
+ChartClock="*res://scripts/chart_clock.gd"
+TouchManager="*res://scripts/touch_manager.gd"
+DebugInput="*res://scripts/debug_input.gd"
+
+[debug]
+
+desktop_input_simulation=true
+
 [editor]
 
 version_control/autoload_on_startup=true

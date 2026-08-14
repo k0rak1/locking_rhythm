@@ -6,11 +6,38 @@ extends Node2D
 
 var is_playing: bool = false
 var last_print_time: float = 0.0  # 用于调试打印
+## 【v3.3.1】仲裁器实例：class_name 与 autoload 同名撞车，必须经节点路径取实例，
+## 不能直接用全局标识符 JudgmentArbiter（会被解析为类型）。
+var arbiter: JudgmentArbiter = null
 
 
 func _ready():
 	load_chart("res://charts/test_chart.json")
+	# 【#003 批三】双向绑定仲裁器 + 注册判定点（load_chart 之后，音符已就绪）
+	# 【v3.3.1】修复撞车：get_node 取 autoload 实例（/root/ 路径无歧义）
+	# 【v3.3.2】autoload 改名 Arbiter（避免与 class_name JudgmentArbiter 同名遮蔽）
+	# 【v3.3.5】双名探测：优先 /root/Arbiter，兼容编辑器缓存旧配置的 /root/JudgmentArbiter
+	arbiter = _resolve_arbiter()
+	arbiter.set_touch_source(TouchManager)
+	TouchManager.bind_arbiter(arbiter)
+	for point in judge_points:
+		arbiter.register_judge_point(point)
+		# 【#003 批三·观察侧】成绩日志（生产主链是 note.on_judged，此为旁路打印，不参与判定）
+		point.note_judged.connect(func(result): print("判定: ", result.get("type"), " → ", result.get("judgment"), " (note_id=", result.get("note_id"), ")"))
+	print("仲裁器注册完成：", arbiter.registry_size(), " 个音符条目")
 	start_game()
+
+
+# 【v3.3.5】双名探测：优先 /root/Arbiter（新配置），回退 /root/JudgmentArbiter（编辑器缓存旧配置）
+func _resolve_arbiter() -> JudgmentArbiter:
+	var a := get_node_or_null("/root/Arbiter") as JudgmentArbiter
+	if a == null:
+		a = get_node_or_null("/root/JudgmentArbiter") as JudgmentArbiter
+		if a != null:
+			push_warning("autoload 仍是旧名 JudgmentArbiter（project.godot 可能未重载），已自动兼容；建议完全重启编辑器")
+	if a == null:
+		push_error("找不到仲裁器 autoload（/root/Arbiter 或 /root/JudgmentArbiter 均不存在）——请检查 project.godot 的 [autoload] 段")
+	return a
 
 
 func load_chart(chart_path: String):
@@ -119,6 +146,10 @@ func load_chart(chart_path: String):
 			# 【#005 C 落地修复】音符加入 "notes" 组，供 debug_visuals 纯视觉层收集
 			# （音符是判定点子节点而非 game_scene 直接子节点，不分组则视觉层收集不到）
 			note.add_to_group("notes")
+			# 【#003 批三】判定结果流出：arbiter → note.on_judged → judge()（视觉/日志/清理）
+			# judge() 的 forward_judgment 依赖 judge_point 非空，此处回填所属判定点（最小修复）
+			note.judge_point = point
+			note.on_judged.connect(note.judge)
 			print("创建音符 - 类型: ", note_type_str, " 命中时间: ", note.hit_time)
 		
 		# 按命中时间排序
@@ -133,19 +164,28 @@ func start_game():
 	print("游戏开始！音乐播放中...")
 
 
-func _process(delta):
+func _process(_delta):
 	if not is_playing:
 		return
 	
 	var current_time = ChartClock.now()  # 【#001】统一时间源：谱面相对时间
 	
+	# 更新所有判定点（含幽灵引用清理：judge() 会 queue_free，帧末释放后在此移除）
+	for point in judge_points:
+		point.update_notes(current_time)
+	
 	# === 调试信息（每秒打印一次）===
+	# 【v3.3.9 修复】打印段必须在 update_notes 之后：判定（arbiter.tick 在上帧末尾）
+	# → judge() queue_free → 帧末真正释放 → 若打印段在前，本帧会读到已释放音符
+	# （Invalid access ... previously freed）。双保险：is_instance_valid 防御。
 	if int(current_time) > int(last_print_time):
 		last_print_time = current_time
 		print("=== 游戏时间: ", "%.2f" % current_time, "秒 ===")
 		for point in judge_points:
 			if point.current_notes.size() > 0:
 				var next_note = point.current_notes[0]
+				if not is_instance_valid(next_note):
+					continue  # 幽灵引用防御（update_notes 已清理，正常不会走到）
 				# 【#001 连带修复】原 3 元素数组索引在 DRAG/HOLD 分支补全后会越界，
 				# 改用字典安全映射
 				var note_type_str = {
@@ -158,9 +198,9 @@ func _process(delta):
 				}.get(next_note.note_type, "未知")
 				print("  判定点 ", point.id, " 下一个音符: ", note_type_str, " 命中时间: ", next_note.hit_time)
 	
-	# 更新所有判定点
-	for point in judge_points:
-		point.update_notes(current_time)
+	# 【#003 批三】仲裁器四步判定主循环（时间源 ChartClock，不自累加）
+	if arbiter != null:
+		arbiter.tick(current_time)
 
 
 # ===== 辅助函数：圆形等时线定位 =====

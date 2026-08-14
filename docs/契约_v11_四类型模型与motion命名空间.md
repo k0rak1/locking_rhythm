@@ -115,4 +115,33 @@
 
 ---
 
+## 八、#003 批三收官契约登记（miyelai 审 6361373 落字）
+
+以下 7 条为 #003 全链路打通后的**冻结契约**，改动必须走架构审：
+
+1. **判定唯一入口** = `arbiter.tick` + `on_touch_start/end`；`note.judge()` 永不做窗口/在位判定（纯落点反馈：防重入 + 视觉 + 转发 + 释放）
+2. **时间源唯一** = ChartClock.now() 注入仲裁器，仲裁器不自累加 clock
+3. **ID 空间隔离** = 真实触摸 0~9 / 鼠标 ≥1000（`MOUSE_FINGER_ID=1000`）/ 虚拟手指 ≥2000（`VIRTUAL_FINGER_BASE=2000`）；**全库禁用 20/21 手指 ID**
+4. **autoload 名** = `Arbiter`（v3.3.2 修订：原名 JudgmentArbiter 与 class_name 同名会互相遮蔽，Godot 报 "Class hides an autoload singleton"；改后经 `/root/Arbiter` 访问，class_name JudgmentArbiter 保留供类型注解/测试使用）
+5. **on_judged payload 六字段冻结**（arbiter → note.on_judged → judge → forward_judgment → 成绩侧公共接口）：
+   - `note_id: int`（仲裁器自增，注册序）
+   - `judgment: String`（"perfect"/"good"/"miss"/"success"/"special"）
+   - `type: String`（CANONICAL_TYPES 键名：TRANSLATE/ROTATE/SCALE/TOUCH/HOLD/FLICK）
+   - `timestamp: float`（ChartClock 时刻）
+   - `residual: float`（判定余量：tap 为时间差秒、hold 为 1−完成进度）
+   - `press_id: int`（绑定手指，ID 空间见第 3 条）
+6. **注册时序** = `load_chart` 先于 `register_judge_point`；game_scene._ready 固定三段式：load_chart → 接线（set_touch_source / bind_arbiter / register / connect）→ start_game
+7. **bind 幂等** = `bind_arbiter` / `set_touch_source` 必须保持纯赋值（无 connect），双保险重复 bind 不得产生双连接
+
+---
+
+## 九、#003 批三验收状态
+
+- ✅ miyelai 架构审：**有条件放行**（4 项自查：bind 幂等 ✅ / 旧 ID 清剿 ✅ / judge 调用点收口 ✅ / payload 落字 ✅——iteneo 已全部执行通过）
+- ⏭️ 待 colucky 实机验收（#003 全链路：输入 → 采集 → 仲裁 → 判定流出 → 视觉反馈）
+- 已知项（不阻塞，实机反馈一起修）：judge() 泛黄注释与实现不符（误导性注释，二选一：改注释或补恢复逻辑）；#006 技术债照旧
+- 前瞻建议：_ready 接线链建议下批抽 `init_arbiter_wiring()` 归拢
+
+---
+
 *本文档为权威副本（docs/ 模式），插件通道恢复后由 nozomiko 补登记簿。*

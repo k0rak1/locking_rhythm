@@ -10,7 +10,7 @@ config_version=5
 
 [application]
 
-config/name="音游"
+config/name="RhythmGame"
 run/main_scene="uid://bwyge6fogx51t"
 config/features=PackedStringArray("4.6", "Mobile")
 config/icon="res://icon.svg"
@@ -20,6 +20,7 @@ config/icon="res://icon.svg"
 ChartClock="*res://scripts/chart_clock.gd"
 TouchManager="*res://scripts/touch_manager.gd"
 DebugInput="*res://scripts/debug_input.gd"
+Arbiter="*res://scripts/judgment_arbiter.gd"
 
 [debug]
 

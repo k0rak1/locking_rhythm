@@ -7,7 +7,8 @@
 extends Node
 
 ## 判定仲裁器引用（autoload；game_scene 可经 bind_arbiter 显式注入覆盖）
-var arbiter: Node = null
+## 【v3.3.1】类型用 class_name JudgmentArbiter（避免 Node 类型调用 on_touch_* 静态报错）
+var arbiter: JudgmentArbiter = null
 
 # ===== 变量定义 =====
 
@@ -29,7 +30,12 @@ func _ready():
 	# 延迟一帧自动获取 arbiter（autoload 顺序无关）；不覆盖显式注入
 	await get_tree().process_frame
 	if arbiter == null:
-		arbiter = get_node_or_null(&"/root/JudgmentArbiter")
+		# 【v3.3.1】修复：&"..." 是 StringName，get_node_or_null 需要 NodePath；去掉 & 用字符串
+		# 【v3.3.2】autoload 已改名 Arbiter（避免与 class_name JudgmentArbiter 同名遮蔽）
+		# 【v3.3.5】双名探测：优先 /root/Arbiter，回退旧名 /root/JudgmentArbiter（编辑器缓存旧配置时兜底）
+		arbiter = get_node_or_null("/root/Arbiter") as JudgmentArbiter
+		if arbiter == null:
+			arbiter = get_node_or_null("/root/JudgmentArbiter") as JudgmentArbiter
 
 
 ## 由 game_scene 显式注入 arbiter（防 autoload 顺序依赖）

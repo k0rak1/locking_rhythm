@@ -46,7 +46,8 @@ func get_note_texture(note_type: int) -> Texture2D:
 			Note.NoteType.SCALE:
 				if current_skin.note_scale_texture:
 					return current_skin.note_scale_texture
-			Note.NoteType.DRAG:
+			Note.NoteType.TOUCH:
+				# 【v3.2 更名】DRAG → TOUCH（旧枚举名已不存在；皮肤字段 note_drag_texture 保留兼容）
 				if current_skin.note_drag_texture:
 					return current_skin.note_drag_texture
 			Note.NoteType.HOLD:

@@ -18,8 +18,8 @@ extends Node
 # 全局开关：默认跟随 debug 构建，但允许构建时/启动参数手动覆盖（miyelai 条件 3）
 var enabled: bool = ProjectSettings.get_setting("debug/desktop_input_simulation", OS.is_debug_build())
 
-# 鼠标模拟手指 ID（20，与真实触摸 id 0~9 区域完全隔离，避免触屏 Windows 冲突——miyelai 边界 b）
-const MOUSE_FINGER_ID: int = 20
+# 鼠标模拟手指 ID（1000，与 arbiter ID 空间隔离对齐：真实触摸 0~9 / 鼠标 ≥1000 / 虚拟手指 ≥2000）
+const MOUSE_FINGER_ID: int = 1000
 
 # 虚拟手指九宫格位置（屏幕归一化坐标 0~1）
 const KEY_GRID_POSITIONS: Array[Vector2] = [
@@ -28,8 +28,8 @@ const KEY_GRID_POSITIONS: Array[Vector2] = [
 	Vector2(0.25, 0.75), Vector2(0.50, 0.75), Vector2(0.75, 0.75),
 ]
 
-# 虚拟手指 ID 基址（21~29，避开真实触摸 id 0~9 区域 + 鼠标 id 20——miyelai 边界 b）
-const VIRTUAL_FINGER_BASE: int = 21
+# 虚拟手指 ID 基址（2000~2008，避开真实触摸 0~9 + 鼠标 1000 段——arbiter ID 空间隔离）
+const VIRTUAL_FINGER_BASE: int = 2000
 
 # 鼠标左键当前是否按下
 var mouse_down: bool = false

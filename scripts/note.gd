@@ -15,6 +15,8 @@ enum NoteType { TRANSLATE, ROTATE, SCALE, TOUCH, HOLD, FLICK }
 # 结果六字段（冻结，成绩侧依赖）：
 #   note_id: int / judgment: String(perfect|good|miss|success) /
 #   type: String(规范名) / timestamp: float / residual: float / press_id: int
+# 【v3.3.4】跨类经 emit_signal("on_judged") 流出（arbiter 侧），类内无显式使用 → 忽略误报
+@warning_ignore("unused_signal")
 signal on_judged(result: Dictionary)
 
 @export var note_type: NoteType = NoteType.TRANSLATE
@@ -203,26 +205,18 @@ func teardown() -> void:
 # ===== 判定结果处理 =====
 # 【#003】arbiter 经 note.on_judged 信号流出结果（不调用本方法）；
 # 本方法保留为 legacy 视觉/日志路径（game_scene 接线：on_judged → judge()）。
-func judge(result: String):
+# 【#003 批三】on_judged 落点：防重入 + 视觉反馈 + 转发判定点（legacy 路径，仲裁主链在 arbiter）
+func judge(result: Dictionary) -> void:
 	if is_judged:
 		return  # 防止重复判定
-	
 	is_judged = true
-	print("音符判定结果：", result)
-	
-	# 根据判定结果改变颜色（可选）
-	var sprite = get_child(0) if get_child_count() > 0 else null
-	if sprite:
-		match result:
-			"perfect", "success":
-				sprite.modulate = Color(0, 1, 0, 1)  # 绿色
-			"good":
-				sprite.modulate = Color(0, 1, 1, 1)  # 青色
-			"miss":
-				sprite.modulate = Color(1, 0, 0, 1)  # 红色
-	
-	# 延迟删除，让颜色变化可见（可选）
-	await get_tree().create_timer(0.1).timeout
+	print("音符判定结果：", result.get("judgment", "?"), " (note_id=", result.get("note_id", "?"), ")")
+	# 视觉反馈（黄闪/变色，纯视觉不参与判定）
+	modulate = Color(1, 1, 0.6, 1)  # 命中泛黄，下一帧恢复由 update_transform 的 modulate 逻辑接管
+	# 转发判定点（单向链无环：arbiter → note.on_judged → judge → forward_judgment → 成绩侧）
+	if judge_point:
+		judge_point.forward_judgment(result)
+	# 判定完成：释放音符（judge_point.update_notes 的清理逻辑会同步移除幽灵引用）
 	queue_free()
 
 

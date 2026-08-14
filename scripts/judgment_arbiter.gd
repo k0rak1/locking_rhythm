@@ -187,10 +187,10 @@ func is_special(note: Object) -> bool:
 # ---- 类型归一化（AC-13 / G11）：谱面字符串键全走 TYPE_ALIASES，无数值落盘路径 ----
 static func normalize_type(raw) -> String:
 	if raw is String:
-		var low := raw.to_lower()
+		var low: String = raw.to_lower()
 		if TYPE_ALIASES.has(low):
 			return TYPE_ALIASES[low]
-		var upper := raw.to_upper()
+		var upper: String = raw.to_upper()
 		if upper in CANONICAL_TYPES:
 			return upper
 		return ""
@@ -262,7 +262,7 @@ func _step_timeout(now: float) -> void:
 	for e in _entries:
 		if e.state == RecState.DONE or _is_special(e) or _is_undecidable(e):
 			continue
-		var deadline := e.hit_time + MISS_TIMEOUT_MS / 1000.0
+		var deadline: float = e.hit_time + MISS_TIMEOUT_MS / 1000.0
 		if e.note_type == "HOLD" and e.state == RecState.ACTIVE:
 			deadline = e.hit_time + e.required_hold_time + MISS_TIMEOUT_MS / 1000.0
 		if now >= deadline:
@@ -275,7 +275,7 @@ func _step_tap(now: float) -> void:
 			continue
 		if not e.note_type in TAP_TYPES:
 			continue
-		var dt := now - e.hit_time
+		var dt: float = now - e.hit_time
 		if absf(dt) > TAP_GOOD_MS / 1000.0:
 			continue
 		var tid := _find_press_for_note(e)
@@ -310,7 +310,8 @@ func _step_hold(now: float) -> void:
 		if e.note != null and e.note.has_method("update_hold_progress"):
 			completed = e.note.update_hold_progress(now)
 		if completed or now >= e.hit_time + e.required_hold_time:
-			e.state = RecState.DONE
+			# 【v3.3.8 修复】先 emit 再置 DONE：_emit_result 内部置 DONE + 幂等屏障，
+			# 若调用前就置 DONE 会被屏障直接 return → 结果被吞（hold 判了但无输出/不消失）
 			_emit_result(e, JUDGMENT_SUCCESS, now, 0.0, e.press_id)
 
 # ---- 四步：4) 对账（TOUCH 在位终态 AC-7 + 残余点随判定产出）----
@@ -357,7 +358,7 @@ func _attempt_press(touch_id: int, jp: Object, now: float) -> void:
 				return
 			continue
 		# tap 类
-		var dt := now - e.hit_time
+		var dt: float = now - e.hit_time
 		if absf(dt) <= TAP_GOOD_MS / 1000.0:
 			var judgment := JUDGMENT_PERFECT if absf(dt) <= TAP_PERFECT_MS / 1000.0 else JUDGMENT_GOOD
 			e.press_id = touch_id
@@ -375,13 +376,12 @@ func _on_release(touch_id: int, now: float) -> void:
 			continue
 		if e.note != null and e.note.has_method("update_hold_progress"):
 			e.note.update_hold_progress(now)
-		var complete_at := e.hit_time + e.required_hold_time
+		var complete_at: float = e.hit_time + e.required_hold_time
 		if now >= complete_at - HOLD_EARLY_RELEASE_MS / 1000.0:
-			e.state = RecState.DONE
+			# 【v3.3.8 修复】同 _step_hold：先 emit（内部置 DONE），勿先置 DONE 吞结果
 			_emit_result(e, JUDGMENT_SUCCESS, now, 0.0, touch_id)
 		else:
 			var residual := _residual_of(e)
-			e.state = RecState.DONE
 			_emit_result(e, JUDGMENT_MISS, now, residual, touch_id)
 
 # ---- 残余点（P2：1 − 完成进度，对账阶段产出）----

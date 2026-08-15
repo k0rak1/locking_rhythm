@@ -132,6 +132,8 @@ func _parse_note(note_data: Dictionary) -> Note:
 	var note := Note.new()
 	note.hit_time = float(note_data["time"])
 	note.duration = float(note_data.get("duration", 1.0))
+	# 【#005 验收反馈】显示时间：缺省 -1 → note 内部回落 duration（既有行为不变）
+	note.visible_time = float(note_data.get("visible_time", -1.0))
 	
 	# ===== type 归一化（基础类型；旧格式兼容迁移）=====
 	match type:
@@ -142,10 +144,20 @@ func _parse_note(note_data: Dictionary) -> Note:
 			note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
 		
 		"scale":
-			# 旧格式缩放：现状保留（#004 范围仅 rotate，缩放另开工单）
-			note.note_type = Note.NoteType.SCALE
-			note.start_scale = float(note_data.get("start_scale", 2.0))
-			note.end_scale = float(note_data.get("end_scale", 1.0))
+			# 旧格式兼容迁移（#005，对齐 #004 rotate 先例）：type="scale" → tap（TRANSLATE）+ motion_scale。
+			# 旧语义 start_scale→end_scale（duration 内 lerp，判定时刻 = end_scale）用 constant 等效重建：
+			# start = start_scale；end 按红线② 折叠到恒 1.0（判定时刻标准大小保持，契约 v11.2 §11.7）。
+			# 锚点硬校验豁免：旧谱面曲线本就不符合单硬锚点（零迁移成本承诺优先，对齐 rotate 旧格式豁免）。
+			note.note_type = Note.NoteType.TRANSLATE
+			note.start_offset = Vector2.ZERO
+			note.end_offset = Vector2.ZERO
+			var start_s := float(note_data.get("start_scale", 2.0))
+			var end_s := float(note_data.get("end_scale", 1.0))
+			note.motion_scale = ScaleMotion.from_dict({"start": start_s})
+			if absf(end_s - 1.0) > 1e-3:
+				push_warning("[#005] 旧格式 type='scale' 已迁移为 tap + motion.scale（time=%s），旧 end_scale=%.3f 归一化为判定时刻 1.0" % [str(note_data["time"]), end_s])
+			else:
+				push_warning("[#005] 旧格式 type='scale' 已迁移为 tap + motion.scale（time=%s），建议改用新格式（type='tap' + motion.scale）" % str(note_data["time"]))
 		
 		"rotate":
 			# 旧格式兼容迁移（工单 §4.1：零迁移成本、打印迁移警告、不报错）：
@@ -213,6 +225,19 @@ func _parse_note(note_data: Dictionary) -> Note:
 			return null
 		note.motion_rotation = RotationMotion.from_dict(rot_data)
 		# 旋转音符不飞行（colucky 定调，工单 §1.1/§4.1）：无 translate motion 时位置 = 判定点处，仅旋转演出
+		if not motion.has("translate"):
+			note.start_offset = Vector2.ZERO
+			note.end_offset = Vector2.ZERO
+	
+	# motion.scale（#005 新格式）：单硬锚点校验（Q3 定案：判定时刻 size ≈ 1.0 ± 1e-3，start 自由）；
+	# keyframes 0ms 帧必须存在或由插值精确重现 1.0；失败 → 按音符拒绝加载（不整谱拒绝）
+	if motion.has("scale"):
+		var sc_data: Dictionary = motion["scale"]
+		if not AnchorValidator.validate_scale(sc_data):
+			push_warning("[#005] 音符 time=%s 缩放锚点校验失败，拒绝加载——单硬锚点：判定时刻 size=1.0 ± 1e-3" % str(note_data.get("time", "?")))
+			return null
+		note.motion_scale = ScaleMotion.from_dict(sc_data)
+		# 缩放音符不飞行（colucky 定调，工单 §1.1）：无 translate motion 时位置 = 判定点处，仅缩放演出
 		if not motion.has("translate"):
 			note.start_offset = Vector2.ZERO
 			note.end_offset = Vector2.ZERO

@@ -40,11 +40,23 @@ signal on_judged(result: Dictionary)
 ## 判定点（父级）rotation_keyframes 由场景树 Transform2D 链自动叠加，本类禁读父级（Q6 零耦合）。
 var motion_rotation: RotationMotion = null
 
+# ===== #005 motion 运动修饰层：缩放演出 =====
+## scale 运动修饰层（null = 无缩放演出）。数据由解析层注入，渲染归 update_transform（铁律①）。
+## 大小是 scale 自身的视觉时钟（Q7 定案：由大变小「校准」感，判定时刻归位标准大小 1.0），
+## 无需额外亮度公式；判定时刻恒采样为 1.0（单硬锚点 A2）。
+var motion_scale: ScaleMotion = null
+
 # ===== Touch/Hold 专用 =====
 @export var required_hold_time: float = 0.5           # Hold 需要按住的时间（秒）
 @export var fill_color: Color = Color.YELLOW          # 填充颜色（视觉用）
 
 @export var duration: float = 1.0                     # 从起点到终点的时间（接近时长）
+
+# 【#005 验收反馈】显示时间（秒）：音符从「可见」到「判定」的时长。
+# -1 = 未指定 → 回落 duration（保持既有行为，零回归）；
+# 谱面可显式指定（"visible_time": 0.8）；将来「不透明度/渐显」演出（备案项）
+# 以 get_visible_time() 为时间轴归一化。
+@export var visible_time: float = -1.0
 
 var is_judged: bool = false
 
@@ -112,6 +124,10 @@ func get_progress(current_time: float) -> float:
 	var progress = 1.0 - clamp(time_to_hit / duration, 0.0, 1.0)
 	return ease(progress, 0.5)  # 缓动曲线
 
+# 【#005 验收反馈】生效的显示时间：谱面指定 > 0 用之，否则回落 duration（行为等价旧版）
+func get_visible_time() -> float:
+	return visible_time if visible_time > 0.0 else duration
+
 
 # 更新位置/缩放/旋转（每帧由判定点调用）
 func update_transform(current_time: float):
@@ -165,6 +181,14 @@ func update_transform(current_time: float):
 	if motion_rotation != null:
 		rotation_degrees = motion_rotation.sample_angle(current_time - hit_time)
 		modulate.a = get_rotate_alpha()  # 视觉时钟亮度（§4.4：0° 最亮、±90° 最暗、禁 wrap）
+	
+	# 【#005】motion 修饰层：缩放演出叠加（铁律①：本函数是变换唯一写者）
+	# 时间偏移 = current_time - hit_time（判定前负、判定后正）；判定时刻恒采样为 1.0（单硬锚点 A2）。
+	# 大小是 scale 自身的视觉时钟（Q7 定案：由大变小校准感），无需额外亮度公式；
+	# 均一 Vector2(s, s) 与 rotation 各自独立赋值、互不干扰（未来叠加天然成立）。
+	if motion_scale != null:
+		var s: float = motion_scale.sample_size(current_time - hit_time, duration)
+		scale = Vector2(s, s)
 
 
 # ===== 旋转辅助函数（用于透明度提示）=====

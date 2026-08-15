@@ -31,8 +31,14 @@ signal on_judged(result: Dictionary)
 @export var end_scale: float = 1.0                    # 目标缩放倍数（判定时）
 
 # ===== 旋转专用 =====
-@export var start_rotation_deg: float = 360.0         # 起始角度
-@export var end_rotation_deg: float = 0.0             # 目标角度（判定时）
+@export var start_rotation_deg: float = 360.0         # 起始角度（#004 后仅旧 ROTATE 分支兜底用）
+@export var end_rotation_deg: float = 0.0             # 目标角度（判定时）（同上）
+
+# ===== #004 motion 运动修饰层：旋转演出 =====
+## rotate 运动修饰层（null = 无旋转演出）。数据由解析层（game_scene._parse_note）注入，
+## 渲染归 update_transform（铁律①：update_transform 是变换唯一写者）。
+## 判定点（父级）rotation_keyframes 由场景树 Transform2D 链自动叠加，本类禁读父级（Q6 零耦合）。
+var motion_rotation: RotationMotion = null
 
 # ===== Touch/Hold 专用 =====
 @export var required_hold_time: float = 0.5           # Hold 需要按住的时间（秒）
@@ -109,12 +115,15 @@ func get_progress(current_time: float) -> float:
 
 # 更新位置/缩放/旋转（每帧由判定点调用）
 func update_transform(current_time: float):
+	if is_judged:
+		return  # 【#004 防御】判定后冻结（judge() 已 queue_free，正常不会走到）
 	var progress = get_progress(current_time)
 	
 	match note_type:
 		NoteType.TRANSLATE:
 			# 平移音符：从起始偏移移动到判定点
 			# 【#002】只写自身局部偏移，判定点变换由父子链自动叠加（judge.position + 自身偏移）
+			# 【#004】旋转 tap 经解析层置 start_offset/end_offset=ZERO（不飞行），此处自然停在判定点
 			var current_offset = start_offset.lerp(end_offset, progress)
 			position = current_offset
 			scale = Vector2.ONE
@@ -131,7 +140,9 @@ func update_transform(current_time: float):
 				print("缩放音符 - 进度: ", progress, " 缩放: ", scale)
 			
 		NoteType.ROTATE:
-			# 旋转音符：固定在判定点位置（局部坐标原点，角度由父子链叠加）
+			# 【#004】旧 ROTATE 分支保留（枚举冻结 AC-13 不可删；已不再作为 base type——
+			# 解析层把旧 type="rotate" 迁移为 TRANSLATE + motion_rotation）。
+			# 此处仅作外部直连构造 ROTATE 音符时的兜底，保留旧行为。
 			position = Vector2.ZERO
 			scale = Vector2.ONE
 			var current_angle = lerp(start_rotation_deg, end_rotation_deg, progress)
@@ -146,28 +157,24 @@ func update_transform(current_time: float):
 			position = current_offset
 			scale = Vector2.ONE
 			rotation = 0.0
+	
+	# 【#004】motion 修饰层：旋转演出叠加（铁律①：本函数是变换唯一写者）
+	# 时间偏移 = current_time - hit_time（判定前负、判定后正，与三锚点口径一致）；
+	# 判定时刻（偏移 0）恒采样为 0°（锚点 A2，玩家读谱依据）。
+	# 父级（判定点）rotation_keyframes 由引擎 Transform2D 父子链自动叠加，note 禁读父级（Q6 零耦合）。
+	if motion_rotation != null:
+		rotation_degrees = motion_rotation.sample_angle(current_time - hit_time)
+		modulate.a = get_rotate_alpha()  # 视觉时钟亮度（§4.4：0° 最亮、±90° 最暗、禁 wrap）
 
 
 # ===== 旋转辅助函数（用于透明度提示）=====
-# 获取当前角度与目标角度(0°)的差值
-func get_angle_diff() -> float:
-	if note_type != NoteType.ROTATE:
-		return 0.0
-	var current_angle = rotation_degrees
-	var target_angle = 0.0
-	var diff = abs(current_angle - target_angle)
-	# 处理360°环绕（例如350°实际只差10°）
-	return min(diff, 360 - diff)
-
-
-# 获取旋转提示透明度（0-1），越接近0°越不透明
+# 【#004 §4.4】视觉时钟亮度：alpha = 0.2 + 0.8 × clamp(1 - |θ_raw|/90, 0, 1)
+# θ_raw 禁 wrap：不做 ±360 环绕归约，直接用角度原始值——
+# 亮度与「转到 0° 还剩多远」严格单调对应（0° 最亮 1.0，±90° 及以上最暗 0.2）。
+# 旧 get_angle_diff()（含 360° 环绕处理）已按工单 §5 删除。
 func get_rotate_alpha() -> float:
-	var angle_diff = get_angle_diff()
-	var max_angle = 90.0  # 90°外完全透明
-	if angle_diff >= max_angle:
-		return 0.0
-	# 越接近0°越不透明
-	return 1.0 - (angle_diff / max_angle)
+	var theta_raw := rotation_degrees
+	return 0.2 + 0.8 * clampf(1.0 - absf(theta_raw) / 90.0, 0.0, 1.0)
 
 
 # ===== Hold 音符专用方法 =====

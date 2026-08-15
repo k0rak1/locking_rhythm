@@ -90,56 +90,11 @@ func load_chart(chart_path: String):
 		# 将这个判定点加入组，以便 TouchManager 查找
 		point.add_to_group("judge_points")
 		
-		# ===== 生成这个判定点上的音符 =====
+		# ===== 生成这个判定点上的音符（#004：解析剥离至 _parse_note——motion 归一化 + 锚点硬校验）=====
 		for note_data in point_data["notes"]:
-			var note = Note.new()
-			
-			# 基础属性
-			note.hit_time = note_data["time"]
-			note.duration = note_data.get("duration", 1.0)
-			
-			# 获取音符类型（默认平移）
-			var note_type_str = note_data.get("type", "translate")
-			match note_type_str:
-				"translate":
-					note.note_type = Note.NoteType.TRANSLATE
-					note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
-					note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
-				
-				"scale":
-					note.note_type = Note.NoteType.SCALE
-					note.start_scale = note_data.get("start_scale", 2.0)
-					note.end_scale = note_data.get("end_scale", 1.0)
-				
-				"rotate":
-					note.note_type = Note.NoteType.ROTATE
-					note.start_rotation_deg = note_data.get("start_rotation", 360.0)
-					note.end_rotation_deg = note_data.get("end_rotation", 0.0)
-				
-				"touch", "drag":
-					# 【#001 隐藏 P0 修复】此前缺 drag 分支，
-					# drag 音符被创建为默认 TRANSLATE，导致判定分支永不触发
-					# 【v3.2】drag 更名 touch（colucky 设计确认：触碰音符，非拖拽）；
-					# "drag" 保留为兼容别名（旧谱面无需改）
-					note.note_type = Note.NoteType.TOUCH
-					note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
-					note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
-					note.required_hold_time = note_data.get("required_hold_time", 0.3)
-				
-				"flick":
-					# 【v3.2】flick（滑动音符）预留：契约占位，前期不实现。
-					# 设计开放问题（滑动方向/起点/判定窗口）留待后续专门工单。
-					note.note_type = Note.NoteType.FLICK
-					note.start_offset = Vector2(note_data.get("start_offset", [0, 300])[0], note_data.get("start_offset", [0, 300])[1])
-					note.end_offset = Vector2(note_data.get("end_offset", [0, 0])[0], note_data.get("end_offset", [0, 0])[1])
-				
-				"hold":
-					# 【#001 隐藏 P0 修复】同上，hold 分支缺失，
-					# hold 豁免验证的前提是存在真实 HOLD 音符
-					note.note_type = Note.NoteType.HOLD
-					note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
-					note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
-					note.required_hold_time = note_data.get("required_hold_time", 0.5)
+			var note := _parse_note(note_data)
+			if note == null:
+				continue  # #004 按音符拒绝加载（混血 type / 未知 type / 锚点校验失败），不整谱拒绝
 			
 			point.current_notes.append(note)
 			point.add_child(note)
@@ -150,11 +105,127 @@ func load_chart(chart_path: String):
 			# judge() 的 forward_judgment 依赖 judge_point 非空，此处回填所属判定点（最小修复）
 			note.judge_point = point
 			note.on_judged.connect(note.judge)
-			print("创建音符 - 类型: ", note_type_str, " 命中时间: ", note.hit_time)
+			print("创建音符 - 类型: ", note.note_type, " 命中时间: ", note.hit_time)
 		
 		# 按命中时间排序
 		point.current_notes.sort_custom(func(a, b): return a.hit_time < b.hit_time)
 		print("判定点 ", point.id, " 上有 ", point.current_notes.size(), " 个音符")
+
+
+# ===== #004 解析层：motion 剥离 + type 归一化 + 锚点硬校验 =====
+## 混血 type 黑名单（契约红线 1：motion 名不得混入 type 字段）——检测到即拒绝加载该音符
+const BANNED_HYBRID_TYPES: Array[String] = [
+	"rotated_tap", "rotated_hold", "rotate_tap", "rotate_hold",
+	"translate_tap", "translate_hold", "scaled_tap", "scaled_hold",
+]
+
+## 解析单个音符数据 → Note（失败返回 null，由调用方跳过；按音符拒绝，不整谱拒绝——Q5 定案）
+func _parse_note(note_data: Dictionary) -> Note:
+	var type := str(note_data.get("type", "translate"))
+	var motion: Dictionary = note_data.get("motion", {}).duplicate(true)
+	
+	# 红线 1：混血 type 拒绝加载（工单 §4.1 / 契约 §三）
+	if type in BANNED_HYBRID_TYPES:
+		push_warning("[#004] 混血 type '%s' 拒绝加载（time=%s）——契约红线 1：motion 名不得混入 type" % [type, str(note_data.get("time", "?"))])
+		return null
+	
+	var note := Note.new()
+	note.hit_time = float(note_data["time"])
+	note.duration = float(note_data.get("duration", 1.0))
+	
+	# ===== type 归一化（基础类型；旧格式兼容迁移）=====
+	match type:
+		"translate":
+			# 旧格式平移：现状保留（飞行演出）
+			note.note_type = Note.NoteType.TRANSLATE
+			note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
+			note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
+		
+		"scale":
+			# 旧格式缩放：现状保留（#004 范围仅 rotate，缩放另开工单）
+			note.note_type = Note.NoteType.SCALE
+			note.start_scale = float(note_data.get("start_scale", 2.0))
+			note.end_scale = float(note_data.get("end_scale", 1.0))
+		
+		"rotate":
+			# 旧格式兼容迁移（工单 §4.1：零迁移成本、打印迁移警告、不报错）：
+			# type="rotate" → 归一化 tap（TRANSLATE）+ motion_rotation。
+			# 旧语义 start_rotation→end_rotation（duration 内 lerp，判定时刻 = end_rotation）
+			# 用 keyframes 等效重建：[-duration, start_rotation] → [0, end_rotation]（判定时刻 = 0° 保持）。
+			# 锚点硬校验豁免：旧谱面曲线本就不符合三锚点（§4.3 面向新格式制谱），零迁移成本承诺优先。
+			note.note_type = Note.NoteType.TRANSLATE
+			note.start_offset = Vector2.ZERO
+			note.end_offset = Vector2.ZERO
+			var start_r := float(note_data.get("start_rotation", 360.0))
+			var end_r := float(note_data.get("end_rotation", 0.0))
+			var dur := float(note_data.get("duration", 1.0))
+			note.motion_rotation = RotationMotion.from_dict({
+				"keyframes": [
+					{"time": -dur, "deg": start_r},
+					{"time": 0.0, "deg": end_r},
+				]
+			})
+			push_warning("[#004] 旧格式 type='rotate' 已迁移为 tap + motion.rotate（time=%s），建议改用新格式（type='tap' + motion.rotate）" % str(note_data["time"]))
+		
+		"touch", "drag":
+			# 【#001 隐藏 P0 修复】此前缺 drag 分支，
+			# drag 音符被创建为默认 TRANSLATE，导致判定分支永不触发
+			# 【v3.2】drag 更名 touch（colucky 设计确认：触碰音符，非拖拽）；
+			# "drag" 保留为兼容别名（旧谱面无需改）
+			note.note_type = Note.NoteType.TOUCH
+			note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
+			note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
+			note.required_hold_time = float(note_data.get("required_hold_time", 0.3))
+		
+		"flick":
+			# 【v3.2】flick（滑动音符）预留：契约占位，前期不实现。
+			# 设计开放问题（滑动方向/起点/判定窗口）留待后续专门工单。
+			note.note_type = Note.NoteType.FLICK
+			note.start_offset = Vector2(note_data.get("start_offset", [0, 300])[0], note_data.get("start_offset", [0, 300])[1])
+			note.end_offset = Vector2(note_data.get("end_offset", [0, 0])[0], note_data.get("end_offset", [0, 0])[1])
+		
+		"hold":
+			# 【#001 隐藏 P0 修复】同上，hold 分支缺失，
+			# hold 豁免验证的前提是存在真实 HOLD 音符
+			note.note_type = Note.NoteType.HOLD
+			note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
+			note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
+			note.required_hold_time = float(note_data.get("required_hold_time", 0.5))
+		
+		"tap":
+			# 【#004】新格式基础类型 tap：默认飞行（与旧 translate 行为一致），motion 段再叠加修饰
+			note.note_type = Note.NoteType.TRANSLATE
+			note.start_offset = Vector2(0, 300)
+			note.end_offset = Vector2.ZERO
+		
+		_:
+			# 【#004 加强】未知 type 拒绝加载（旧实现静默变 translate，属隐患）
+			push_warning("[#004] 未知 type '%s' 拒绝加载（time=%s）" % [type, str(note_data.get("time", "?"))])
+			return null
+	
+	# ===== motion 修饰层剥离（工单 §4.1/§4.2；新格式走锚点硬校验）=====
+	if motion.has("rotate"):
+		var rot_data: Dictionary = motion["rotate"]
+		# 锚点硬校验（§4.3）：曲线必须精确经过三锚点 A1(-80ms,-15°) / A2(0ms,0°) / A3(+80ms,+15°)；
+		# keyframes 容差 1e-3°、constant 容差 0.5ms/0.5°（Q5 定案）；失败 → 按音符拒绝加载
+		if not AnchorValidator.validate_rotate(rot_data):
+			push_warning("[#004] 音符 time=%s 旋转锚点校验失败，拒绝加载——三锚点：A1(-80ms,-15°) / A2(0ms,0°) / A3(+80ms,+15°)" % str(note_data.get("time", "?")))
+			return null
+		note.motion_rotation = RotationMotion.from_dict(rot_data)
+		# 旋转音符不飞行（colucky 定调，工单 §1.1/§4.1）：无 translate motion 时位置 = 判定点处，仅旋转演出
+		if not motion.has("translate"):
+			note.start_offset = Vector2.ZERO
+			note.end_offset = Vector2.ZERO
+	
+	# motion.translate（新格式可选）：飞行偏移覆盖（与 rotate 叠加 = 未来复合演出，本期无测试用例）
+	if motion.has("translate"):
+		var tr: Dictionary = motion["translate"]
+		if tr.has("start_offset"):
+			note.start_offset = Vector2(tr["start_offset"][0], tr["start_offset"][1])
+		if tr.has("end_offset"):
+			note.end_offset = Vector2(tr["end_offset"][0], tr["end_offset"][1])
+	
+	return note
 
 
 func start_game():

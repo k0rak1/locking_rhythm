@@ -46,6 +46,21 @@ var motion_rotation: RotationMotion = null
 ## 无需额外亮度公式；判定时刻恒采样为 1.0（单硬锚点 A2）。
 var motion_scale: ScaleMotion = null
 
+# ===== #006 motion 运动修饰层：透明度演出 + translate motion 化 =====
+## opacity 运动修饰层（null = 无渐显演出，alpha 合成因子 ≡ 1.0 → 27 音符零视觉回归）。
+## 数据由解析层注入，渲染归 update_transform（铁律①：update_transform 是 transform/modulate 唯一写者）。
+## Q4=B 判定前独立渐显：constant 以 appear_offset 为独立时间轴（与 visible_time 解耦）。
+var motion_opacity: OpacityMotion = null
+## translate 运动修饰层（null = 走既有 start_offset→end_offset 分支，零回归）。数据由解析层注入。
+## 单硬锚点（判定时刻归位判定点本地原点）；constant end≡ZERO 隐含（红线②）。
+var motion_translate: TranslateMotion = null
+
+# ===== #006 R1 视觉寿命 =====
+## hold 视觉终止时刻（秒，谱面相对时间）：hold 判定后保持可见至此再消失（Q5-A 定案）。
+## 解析层设置：谱面显式 hold_end > hit_time 用之，否则回落 hit_time + required_hold_time。
+## tap/touch 判定即消失（judge() queue_free），不经过本字段。
+var hold_end_time: float = -1.0
+
 # ===== Touch/Hold 专用 =====
 @export var required_hold_time: float = 0.5           # Hold 需要按住的时间（秒）
 @export var fill_color: Color = Color.YELLOW          # 填充颜色（视觉用）
@@ -131,8 +146,13 @@ func get_visible_time() -> float:
 
 # 更新位置/缩放/旋转（每帧由判定点调用）
 func update_transform(current_time: float):
+	# 【#006 R1】视觉寿命统一（Q5-A 定案，colucky 拍板）：
+	#   tap/touch 判定即消失（judge() 已 queue_free，正常不会走到本分支）；
+	#   hold 判定后保持可见至 hold_end_time 再消失（#004「t_hit+160ms 时间驱动」条款退役）
 	if is_judged:
-		return  # 【#004 防御】判定后冻结（judge() 已 queue_free，正常不会走到）
+		if note_type == NoteType.HOLD and hold_end_time > 0.0 and current_time >= hold_end_time:
+			queue_free()
+		return
 	var progress = get_progress(current_time)
 	
 	match note_type:
@@ -140,7 +160,13 @@ func update_transform(current_time: float):
 			# 平移音符：从起始偏移移动到判定点
 			# 【#002】只写自身局部偏移，判定点变换由父子链自动叠加（judge.position + 自身偏移）
 			# 【#004】旋转 tap 经解析层置 start_offset/end_offset=ZERO（不飞行），此处自然停在判定点
-			var current_offset = start_offset.lerp(end_offset, progress)
+			# 【#006】motion.translate 存在 → 走 TranslateMotion 采样（end≡ZERO 隐含）；
+			#         未配置 → 既有 start_offset→end_offset 分支（零回归）
+			var current_offset: Vector2
+			if motion_translate != null:
+				current_offset = motion_translate.sample_offset(current_time - hit_time, duration)
+			else:
+				current_offset = start_offset.lerp(end_offset, progress)
 			position = current_offset
 			scale = Vector2.ONE
 			rotation = 0.0
@@ -180,7 +206,6 @@ func update_transform(current_time: float):
 	# 父级（判定点）rotation_keyframes 由引擎 Transform2D 父子链自动叠加，note 禁读父级（Q6 零耦合）。
 	if motion_rotation != null:
 		rotation_degrees = motion_rotation.sample_angle(current_time - hit_time)
-		modulate.a = get_rotate_alpha()  # 视觉时钟亮度（§4.4：0° 最亮、±90° 最暗、禁 wrap）
 	
 	# 【#005】motion 修饰层：缩放演出叠加（铁律①：本函数是变换唯一写者）
 	# 时间偏移 = current_time - hit_time（判定前负、判定后正）；判定时刻恒采样为 1.0（单硬锚点 A2）。
@@ -189,6 +214,20 @@ func update_transform(current_time: float):
 	if motion_scale != null:
 		var s: float = motion_scale.sample_size(current_time - hit_time, duration)
 		scale = Vector2(s, s)
+	
+	# 【#006】motion 修饰层：不透明度合成（铁律①：本函数是 transform/modulate 唯一写者）
+	# 合成链（契约 v11.3 §12.1.3）：最终 alpha = 硬锁开关 × rotate 视觉时钟亮度 × opacity 渐显 × 包络 × 判定点不透明度。
+	# 本节点只乘「音符自带因子」：rotate 亮度（有 motion_rotation 时）与 opacity 采样（有 motion_opacity 时）；
+	# 判定点不透明度由父级 CanvasItem 层级自动乘法叠加（再乘一遍就是平方，不重复乘）。
+	# 无任何 alpha motion → 不写 modulate.a（保持既有行为，27 音符零视觉回归）。
+	var has_alpha_motion := motion_rotation != null or motion_opacity != null
+	if has_alpha_motion:
+		var alpha := 1.0
+		if motion_rotation != null:
+			alpha = get_rotate_alpha()  # 视觉时钟亮度（§4.4：0° 最亮、±90° 最暗、禁 wrap）
+		if motion_opacity != null:
+			alpha *= motion_opacity.sample_alpha(current_time - hit_time, duration)
+		modulate.a = alpha
 
 
 # ===== 旋转辅助函数（用于透明度提示）=====
@@ -247,8 +286,10 @@ func judge(result: Dictionary) -> void:
 	# 转发判定点（单向链无环：arbiter → note.on_judged → judge → forward_judgment → 成绩侧）
 	if judge_point:
 		judge_point.forward_judgment(result)
-	# 判定完成：释放音符（judge_point.update_notes 的清理逻辑会同步移除幽灵引用）
-	queue_free()
+	# 【#006 R1】视觉寿命统一（Q5-A 定案）：tap/touch 判定即消失（反应更跟手）；
+	# hold 不释放——保持可见至 hold_end_time，由 update_transform 在到达时刻 queue_free
+	if note_type != NoteType.HOLD:
+		queue_free()
 
 
 # ===== 调试功能 =====

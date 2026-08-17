@@ -68,3 +68,31 @@ static func interp_keyframes(frames: Array[Dictionary], time_offset: float) -> f
 			var k: float = (time_offset - float(a["time"])) / maxf(float(b["time"]) - float(a["time"]), 1e-9)
 			return lerpf(float(a["value"]), float(b["value"]), k)
 	return float(last["value"])
+
+
+## 静态插值（Vector2 版）：TranslateMotion 采样与 AnchorValidator 校验共用（单点维护，与 float 版并列）。
+## frames 为内部表示 [{"time": float, "value": Vector2}, ...]，按 time 升序。
+## 语义与 interp_keyframes 完全同构（端点按首/末段斜率外推、帧间线性插值）。
+## #006：translate 值域为 Vector2，float 版插值无法复用——此方法为唯一 Vector2 采样实现（红线①不平行复制）。
+static func interp_keyframes_v2(frames: Array[Dictionary], time_offset: float) -> Vector2:
+	if frames.is_empty():
+		return Vector2.ZERO
+	var first: Dictionary = frames[0]
+	var last: Dictionary = frames[-1]
+	if time_offset <= float(first["time"]):
+		if frames.size() >= 2:
+			var slope: Vector2 = ((frames[1]["value"] as Vector2) - (first["value"] as Vector2)) / maxf(float(frames[1]["time"]) - float(first["time"]), 1e-9)
+			return (first["value"] as Vector2) + slope * (time_offset - float(first["time"]))
+		return first["value"] as Vector2
+	if time_offset >= float(last["time"]):
+		if frames.size() >= 2:
+			var slope: Vector2 = ((last["value"] as Vector2) - (frames[-2]["value"] as Vector2)) / maxf(float(last["time"]) - float(frames[-2]["time"]), 1e-9)
+			return (last["value"] as Vector2) + slope * (time_offset - float(last["time"]))
+		return last["value"] as Vector2
+	for i in range(frames.size() - 1):
+		var a: Dictionary = frames[i]
+		var b: Dictionary = frames[i + 1]
+		if time_offset >= float(a["time"]) and time_offset <= float(b["time"]):
+			var k: float = (time_offset - float(a["time"])) / maxf(float(b["time"]) - float(a["time"]), 1e-9)
+			return (a["value"] as Vector2).lerp(b["value"] as Vector2, k)
+	return last["value"] as Vector2

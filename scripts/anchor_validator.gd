@@ -132,3 +132,108 @@ static func _interp_scale(frames: Array[Dictionary], t: float) -> float:
 			var k: float = (t - float(a["time"])) / maxf(float(b["time"]) - float(a["time"]), 1e-9)
 			return lerpf(float(a["value"]), float(b["value"]), k)
 	return float(frames[-1]["value"])
+
+
+# ============================================================
+# #006 opacity / translate 校验（契约 v11.3 §12.1.5 / §12.2.3）
+# ============================================================
+# opacity：无 t_hit 硬锚点（唯一非几何 motion，不参与「收敛到判定点」语义——三收敛 + 一自由）。
+#   constant → appear_offset > 0（≤0 无意义拒绝）+ start_alpha ∈ [0,1]（域约束）；
+#   keyframes → 帧数 ≥ 2 + t=0 被关键帧区间覆盖（无值硬锚点）；alpha 值域超界 → clamp+warn（不拒绝）
+# translate：单硬锚点（与 scale 同构）——判定时刻 |offset(0)| ≤ 1e-3 且 t=0 须被区间覆盖；
+#   constant 构造性恒通过（end≡ZERO 隐含，红线②）
+const TRANSLATE_TOL := 1e-3  # translate 判定时刻偏移容差（px，对齐 scale 1e-3 口径）
+
+
+# 校验 motion.opacity 数据（工单 #006 §3 谱面格式）。返回 true = 通过。
+static func validate_opacity(motion: Dictionary) -> bool:
+	if motion.has("keyframes"):
+		var frames_raw: Array = motion.get("keyframes", [])
+		return _validate_opacity_keyframes(frames_raw)
+	# constant：平铺格式（对齐 scale/rotate 既有口径，scale 的 {"start": 2.0} 先例）；
+	# appear_offset > 0（≤0 无意义）；start_alpha ∈ [0,1]（域约束）
+	var ao := float(motion.get("appear_offset", 0.0))
+	if ao <= 0.0:
+		return false
+	var sa := float(motion.get("start_alpha", 1.0))
+	return sa >= 0.0 and sa <= 1.0
+
+
+# opacity keyframes：帧数 ≥ 2；t=0 须被区间覆盖（无值硬锚点，仅覆盖要求）；
+# alpha 值域超界 [0,1] → push_warning 不拒绝（采样时 clamp 兜底）
+static func _validate_opacity_keyframes(frames_raw: Array) -> bool:
+	if frames_raw.size() < 2:
+		return false
+	var frames: Array[Dictionary] = []
+	for f in frames_raw:
+		if typeof(f) != TYPE_DICTIONARY:
+			return false
+		var d: Dictionary = f
+		var a := float(d.get("alpha", 1.0))
+		if a < 0.0 or a > 1.0:
+			push_warning("[AnchorValidator] opacity keyframe alpha=%.3f 越界 [0,1]，采样时 clamp（不拒绝）" % a)
+		frames.append({
+			"time": float(d.get("time", 0.0)),
+			"value": a,
+		})
+	frames.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["time"]) < float(b["time"]))
+	return float(frames[0]["time"]) <= 0.0 and float(frames[-1]["time"]) >= 0.0
+
+
+# 校验 motion.translate 数据（工单 #006 §4 谱面格式）。返回 true = 通过。
+static func validate_translate(motion: Dictionary) -> bool:
+	if motion.has("keyframes"):
+		var frames_raw: Array = motion.get("keyframes", [])
+		return _validate_translate_keyframes(frames_raw)
+	# constant：start_offset 自由、end≡ZERO 隐含（红线②）→ 构造性恒通过（结构已由 from_dict 保证）
+	return true
+
+
+# translate keyframes：帧数 ≥ 2；t=0 须被区间覆盖；判定时刻 offset ≈ ZERO（1e-3，与 scale 单硬锚点同构）
+static func _validate_translate_keyframes(frames_raw: Array) -> bool:
+	if frames_raw.size() < 2:
+		return false
+	var frames: Array[Dictionary] = []
+	for f in frames_raw:
+		if typeof(f) != TYPE_DICTIONARY:
+			return false
+		var d: Dictionary = f
+		frames.append({
+			"time": float(d.get("time", 0.0)),
+			"value": _to_vec2(d.get("offset", []), "translate keyframes"),
+		})
+	frames.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["time"]) < float(b["time"]))
+	# 硬锚点 1：t=0 须被区间覆盖
+	if float(frames[0]["time"]) > 0.0 or float(frames[-1]["time"]) < 0.0:
+		return false
+	# 硬锚点 2：判定时刻 offset ≈ ZERO（1e-3）
+	var off_at_zero := _interp_v2(frames, 0.0)
+	return off_at_zero.distance_to(Vector2.ZERO) <= TRANSLATE_TOL
+
+
+# Vector2 关键帧插值（端点返回端点值，clamp 语义——与 _interp_scale 同构；校验用）
+static func _interp_v2(frames: Array[Dictionary], t: float) -> Vector2:
+	if t <= float(frames[0]["time"]):
+		return frames[0]["value"] as Vector2
+	if t >= float(frames[-1]["time"]):
+		return frames[-1]["value"] as Vector2
+	for i in range(frames.size() - 1):
+		var a: Dictionary = frames[i]
+		var b: Dictionary = frames[i + 1]
+		if t >= float(a["time"]) and t <= float(b["time"]):
+			var k: float = (t - float(a["time"])) / maxf(float(b["time"]) - float(a["time"]), 1e-9)
+			return (a["value"] as Vector2).lerp(b["value"] as Vector2, k)
+	return frames[-1]["value"] as Vector2
+
+
+static func _to_vec2(value: Variant, field_name: String) -> Vector2:
+	if value is Vector2:
+		return value
+	if value is Array:
+		var arr: Array = value
+		if arr.size() >= 2:
+			return Vector2(float(arr[0]), float(arr[1]))
+	push_warning("[AnchorValidator] %s 需要 [x, y] 数组或 Vector2，收到 %s——回落 ZERO" % [field_name, str(value)])
+	return Vector2.ZERO

@@ -117,6 +117,7 @@ func load_chart(chart_path: String):
 const BANNED_HYBRID_TYPES: Array[String] = [
 	"rotated_tap", "rotated_hold", "rotate_tap", "rotate_hold",
 	"translate_tap", "translate_hold", "scaled_tap", "scaled_hold",
+	"opacity_tap", "opacity_hold",  # #006：opacity motion 名不得混入 type（对称补齐，红线 1）
 ]
 
 ## 解析单个音符数据 → Note（失败返回 null，由调用方跳过；按音符拒绝，不整谱拒绝——Q5 定案）
@@ -203,6 +204,9 @@ func _parse_note(note_data: Dictionary) -> Note:
 			note.start_offset = Vector2(note_data["start_offset"][0], note_data["start_offset"][1])
 			note.end_offset = Vector2(note_data["end_offset"][0], note_data["end_offset"][1])
 			note.required_hold_time = float(note_data.get("required_hold_time", 0.5))
+			# 【#006 R1】hold 视觉终止时刻：谱面显式 hold_end > hit_time 用之，否则回落 hit_time + required_hold_time
+			var hold_end_raw := float(note_data.get("hold_end", -1.0))
+			note.hold_end_time = hold_end_raw if hold_end_raw > note.hit_time else note.hit_time + note.required_hold_time
 		
 		"tap":
 			# 【#004】新格式基础类型 tap：默认飞行（与旧 translate 行为一致），motion 段再叠加修饰
@@ -242,13 +246,26 @@ func _parse_note(note_data: Dictionary) -> Note:
 			note.start_offset = Vector2.ZERO
 			note.end_offset = Vector2.ZERO
 	
-	# motion.translate（新格式可选）：飞行偏移覆盖（与 rotate 叠加 = 未来复合演出，本期无测试用例）
+	# motion.opacity（#006 新格式）：无 t_hit 硬锚点（唯一非几何 motion，三收敛 + 一自由）；
+	# constant 要求 appear_offset > 0 且 start_alpha ∈ [0,1]；keyframes 要求帧数 ≥ 2 + t=0 被区间覆盖
+	# （值域超界 clamp+warn 不拒绝）；失败 → 按音符拒绝加载（不整谱拒绝）
+	if motion.has("opacity"):
+		var op_data: Dictionary = motion["opacity"]
+		if not AnchorValidator.validate_opacity(op_data):
+			push_warning("[#006] 音符 time=%s 不透明度校验失败，拒绝加载——constant 需 appear_offset>0 且 start_alpha∈[0,1]；keyframes 需覆盖判定时刻" % str(note_data.get("time", "?")))
+			return null
+		note.motion_opacity = OpacityMotion.from_dict(op_data)
+		# opacity 纯视觉、不改变飞行/几何：不置 start_offset ZERO（与 rotate/scale「不飞行」语义无关）
+	
+	# motion.translate（#006 motion 化，第三个 motion 升级）：单硬锚点校验（判定时刻
+	# |offset| ≤ 1e-3 + t=0 被区间覆盖，与 scale 同构）；constant 构造性恒通过（end≡ZERO 隐含，红线②）；
+	# 失败 → 按音符拒绝加载（不整谱拒绝）。旧实现（直接覆盖 start_offset/end_offset 字段）已替换。
 	if motion.has("translate"):
-		var tr: Dictionary = motion["translate"]
-		if tr.has("start_offset"):
-			note.start_offset = Vector2(tr["start_offset"][0], tr["start_offset"][1])
-		if tr.has("end_offset"):
-			note.end_offset = Vector2(tr["end_offset"][0], tr["end_offset"][1])
+		var tr_data: Dictionary = motion["translate"]
+		if not AnchorValidator.validate_translate(tr_data):
+			push_warning("[#006] 音符 time=%s 平移锚点校验失败，拒绝加载——单硬锚点：判定时刻 offset≈[0,0] ± 1e-3" % str(note_data.get("time", "?")))
+			return null
+		note.motion_translate = TranslateMotion.from_dict(tr_data)
 	
 	return note
 
